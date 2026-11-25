@@ -34,6 +34,9 @@ user_fio = {}
 # Множество пользователей, от которых ожидаем новое ФИО
 waiting_fio = set()
 
+main_keyboard = VkKeyboard(one_time=False)
+main_keyboard.add_button('Изменить ФИО', color=VkKeyboardColor.SECONDARY)
+
 
 def get_random_id():
     """
@@ -74,17 +77,25 @@ def cells_sort_key(value):
     return tuple(numbers)
 
 
+def send_message(vk, user_id, message, keyboard=None):
+    """
+    Отправляет сообщение с клавиатурой (кнопкой) "Изменить ФИО".
+    """
+    vk.messages.send(
+        user_id=user_id,
+        message=message,
+        random_id=get_random_id(),
+        keyboard=(keyboard or main_keyboard).get_keyboard(),
+    )
+
+
 def handle_attachments(event, vk):
     user_id = event.user_id
 
     # Проверяем тип вложения
     attachment_type = event.attachments.get('attach1_type')
     if attachment_type != 'doc':
-        vk.messages.send(
-            user_id=user_id,
-            message='Пожалуйста, отправьте Excel‑файл со списком отгрузок',
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, 'Пожалуйста, отправьте Excel‑файл со списком отгрузок')
         return
 
     # Получаем данные о файле
@@ -96,20 +107,12 @@ def handle_attachments(event, vk):
         file_extension = file['ext']
     except Exception as e:
         print(f'[!!!] Ошибка при получении данных о файле: {e}')
-        vk.messages.send(
-            user_id=user_id,
-            message='Не удалось получить данные о файле',
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, 'Не удалось получить данные о файле')
         return
 
     # Проверяем расширение файла
     if file_extension != 'xlsx':
-        vk.messages.send(
-            user_id=user_id,
-            message='Пожалуйста, отправьте файл в формате .xlsx',
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, 'Пожалуйста, отправьте файл в формате .xlsx')
         return
 
     # Скачиваем файл
@@ -118,11 +121,7 @@ def handle_attachments(event, vk):
         response.raise_for_status()
     except Exception as e:
         print(f'[!!!] Ошибка скачивания файла: {e}')
-        vk.messages.send(
-            user_id=user_id,
-            message='Не удалось скачать файл',
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, 'Не удалось скачать файл')
         return
 
     # Сохраняем файл
@@ -134,11 +133,7 @@ def handle_attachments(event, vk):
         pd.read_excel(filename)
     except Exception as e:
         print(f'[!!!] Ошибка чтения файла: {e}')
-        vk.messages.send(
-            user_id=user_id,
-            message='Не удалось прочитать файл',
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, 'Не удалось прочитать файл')
         os.remove(filename)
         return
 
@@ -150,14 +145,8 @@ def handle_attachments(event, vk):
     # Запросим ФИО у новых пользователей
     else:
         waiting_fio.add(user_id)
-        vk.messages.send(
-            user_id=user_id,
-            message=(
-                'Файл принят, теперь отправьте своё ФИО (Как в файле). '
-                'Сохраним его на будущее, чтобы больше не спрашивать'
-            ),
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, 'Файл принят, теперь отправьте своё ФИО (Как в файле). '
+                                  'Сохраним его на будущее, чтобы больше не спрашивать')
 
 
 def answer(event, vk):
@@ -167,11 +156,7 @@ def answer(event, vk):
     # Команда "Изменить ФИО"
     if text.lower() == 'изменить фио':
         waiting_fio.add(user_id)
-        vk.messages.send(
-            user_id=user_id,
-            message='Отправьте новое ФИО (Как в файле)',
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, 'Отправьте новое ФИО (Как в файле)')
         return
     
     # Записываем новое ФИО
@@ -181,11 +166,7 @@ def answer(event, vk):
             del user_fio[user_id]
         user_fio[user_id] = text
         waiting_fio.remove(user_id)
-        vk.messages.send(
-            user_id=user_id,
-            message=f'Новое ФИО "{text}" сохранено',
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, f'Новое ФИО "{text}" сохранено')
         # Если мы запрашивали ФИО после получения документа
         if user_id in user_data:
             answer(event, vk)
@@ -195,21 +176,13 @@ def answer(event, vk):
 
     # Если пользователь ещё не скидывал файл отгрузок
     if user_id not in user_data:
-        vk.messages.send(
-            user_id=user_id,
-            message='Сначала отправьте Excel‑файл со списком отгрузок',
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, 'Сначала отправьте Excel‑файл со списком отгрузок')
         return
 
     if PVZ_MAPPING is None:
         print('[!!!] Внимание: Не удалось сформировать список адресов')
-        vk.messages.send(
-            user_id=user_id,
-            message=('Не удалось загрузить список адресов ПВЗ, '
-                     'адреса не будут добавлены'),
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, 'Не удалось загрузить список адресов ПВЗ, '
+                                  'адреса не будут добавлены')
 
     # Формируем данные для ответа
     filename = None
@@ -220,11 +193,7 @@ def answer(event, vk):
         mask = shipment_df[COURIER_FIO_COLUMN] == entered_name
         filtered_df = shipment_df[mask].copy()
         if filtered_df.empty:
-            vk.messages.send(
-                user_id=user_id,
-                message=f'В файле не нашлось строчек "{entered_name}"',
-                random_id=get_random_id()
-            )
+            send_message(vk, user_id, f'В файле не нашлось строчек "{entered_name}"')
             return
         else:
             if PVZ_MAPPING:
@@ -233,13 +202,9 @@ def answer(event, vk):
                           f'"{MAIN_PVZ_CODE_COLUMN}" с номерами ПВЗ. '
                           'Возможно, поменялась конфигурация '
                           'Excel‑файла со списком отгрузок')
-                    vk.messages.send(
-                        user_id=user_id,
-                        message=('Не могу добавить адреса: Возможно, '
-                                 'поменялась конфигурация Excel‑файла '
-                                 'со списком отгрузок'),
-                        random_id=get_random_id()
-                    )
+                    send_message(vk, user_id, 'Не могу добавить адреса: Возможно, '
+                                              'поменялась конфигурация Excel‑файла '
+                                              'со списком отгрузок')
                     # Тогда продолжаем без адресов
                 # Добавляем адреса
                 else:
@@ -275,24 +240,16 @@ def answer(event, vk):
                             + f'{filename}\n\n'
                             + '\n'.join(lines))
 
-            vk.messages.send(
-                user_id=user_id,
-                message=message_text,
-                random_id=get_random_id()
-            )
+            send_message(vk, user_id, message_text)
 
     except Exception as e:
-        vk.messages.send(
-            user_id=user_id,
-            message=f'Ошибка обработки файла: {e}',
-            random_id=get_random_id()
-        )
+        send_message(vk, user_id, f'Ошибка обработки файла: {e}')
     finally:
         # Очистка состояния пользователя
         if user_id in user_data:
             del user_data[user_id]
         # Очистка временных файлов
-        if os.path.exists(filename):
+        if filename and os.path.exists(filename):
             os.remove(filename)
 
 
