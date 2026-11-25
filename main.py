@@ -190,7 +190,8 @@ def answer(event, vk):
         filename = user_data[user_id]
         entered_name = user_fio[user_id]
         shipment_df = pd.read_excel(filename)
-        mask = shipment_df[COURIER_FIO_COLUMN] == entered_name
+        mask = (shipment_df[COURIER_FIO_COLUMN].str.split().str.join(' ').str.lower()
+        == ' '.join(entered_name.split()).lower())
         filtered_df = shipment_df[mask].copy()
         if filtered_df.empty:
             send_message(vk, user_id, f'В файле не нашлось строчек "{entered_name}"')
