@@ -1,13 +1,15 @@
+import logging
 import os
 import random
 import re
-import requests
-from dotenv import load_dotenv
+from logging.handlers import RotatingFileHandler
 
 import pandas as pd
+import requests
 import vk_api
-from vk_api.longpoll import VkLongPoll, VkEventType
+from dotenv import load_dotenv
 from vk_api.keyboard import VkKeyboard, VkKeyboardColor
+from vk_api.longpoll import VkLongPoll, VkEventType
 
 # Максимальное допустимое значение для random_id в VK API
 MAX_RANDOM_ID = 2**63 - 1
@@ -34,8 +36,40 @@ user_fio = {}
 # Множество пользователей, от которых ожидаем новое ФИО
 waiting_fio = set()
 
+# Словарь адресов ПВЗ, заполняется в main()
+PVZ_MAPPING = None
+
+# Клавиатура VK
 main_keyboard = VkKeyboard(one_time=False)
 main_keyboard.add_button('Изменить ФИО', color=VkKeyboardColor.SECONDARY)
+
+# Логирование
+LOG_DIR = 'logs'
+LOG_FILE = os.path.join(LOG_DIR, 'bot.log')
+
+
+def setup_logging():
+    """
+    Настраивает вывод логов в консоль и файл.
+    """
+    if logging.getLogger().handlers:
+        return
+
+    os.makedirs(LOG_DIR, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s | %(levelname)-8s | %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S',
+        handlers=[
+            logging.StreamHandler(),
+            RotatingFileHandler(LOG_FILE,
+                                maxBytes=1_000_000,
+                                backupCount=5,
+                                encoding='utf-8'),
+        ],
+    )
+
+logger = logging.getLogger(__name__)
 
 
 def get_random_id():
@@ -51,7 +85,7 @@ def load_pvz_mapping():
     Если файл не найден или не удалось прочитать, возвращает None.
     """
     if not os.path.exists(PVZ_REFERENCE_FILE):
-        print(f'[!!!] Файл {PVZ_REFERENCE_FILE} не найден')
+        logger.error('Файл не найден: %s', PVZ_REFERENCE_FILE)
         return None
     try:
         df_ref = pd.read_excel(PVZ_REFERENCE_FILE, sheet_name=PVZ_SHEET_NAME)
@@ -59,12 +93,9 @@ def load_pvz_mapping():
         mapping = dict(zip(df_ref[PVZ_CODE_COLUMN],
                            df_ref[PVZ_ADDRESS_COLUMN]))
         return mapping
-    except Exception as e:
-        print(f'[!!!] Ошибка загрузки списка адресов ПВЗ": {e}')
+    except Exception:
+        logger.exception('Не удалось загрузить список адресов ПВЗ')
         return None
-
-
-PVZ_MAPPING = load_pvz_mapping()
 
 
 def cells_sort_key(value):
@@ -95,7 +126,8 @@ def handle_attachments(event, vk):
     # Проверяем тип вложения
     attachment_type = event.attachments.get('attach1_type')
     if attachment_type != 'doc':
-        send_message(vk, user_id, 'Пожалуйста, отправьте Excel‑файл со списком отгрузок')
+        send_message(vk, user_id,
+                     'Пожалуйста, отправьте Excel‑файл со списком отгрузок')
         return
 
     # Получаем данные о файле
@@ -105,22 +137,23 @@ def handle_attachments(event, vk):
         file_url = file['url']
         filename = file['title']
         file_extension = file['ext']
-    except Exception as e:
-        print(f'[!!!] Ошибка при получении данных о файле: {e}')
+    except Exception:
+        logger.exception('Не удалось получить данные о файле (user_id=%s)',
+                         user_id)
         send_message(vk, user_id, 'Не удалось получить данные о файле')
         return
 
     # Проверяем расширение файла
     if file_extension != 'xlsx':
-        send_message(vk, user_id, 'Пожалуйста, отправьте файл в формате .xlsx')
+        send_message(vk, user_id, 'Пожалуйста, отправьте файл формата .xlsx')
         return
 
     # Скачиваем файл
     try:
         response = requests.get(file_url, timeout=30)
         response.raise_for_status()
-    except Exception as e:
-        print(f'[!!!] Ошибка скачивания файла: {e}')
+    except Exception:
+        logger.exception('Не удалось скачать файл (user_id=%s)', user_id)
         send_message(vk, user_id, 'Не удалось скачать файл')
         return
 
@@ -131,11 +164,13 @@ def handle_attachments(event, vk):
     # Проверяем читаемость файла
     try:
         pd.read_excel(filename)
-    except Exception as e:
-        print(f'[!!!] Ошибка чтения файла: {e}')
+    except Exception:
+        logger.exception('Не удалось прочитать файл (user_id=%s)', user_id)
         send_message(vk, user_id, 'Не удалось прочитать файл')
         os.remove(filename)
         return
+
+    logger.info('Файл отгрузок сохранён и читается (user_id=%s)', user_id)
 
     # Сохраняем данные о пользователе
     user_data[user_id] = filename
@@ -145,8 +180,9 @@ def handle_attachments(event, vk):
     # Запросим ФИО у новых пользователей
     else:
         waiting_fio.add(user_id)
-        send_message(vk, user_id, 'Файл принят, теперь отправьте своё ФИО (Как в файле). '
-                                  'Сохраним его на будущее, чтобы больше не спрашивать')
+        send_message(vk, user_id,
+                     'Файл принят, теперь отправьте своё ФИО (Как в файле). '
+                     'Сохраним его на будущее, чтобы больше не спрашивать')
 
 
 def answer(event, vk):
@@ -158,7 +194,7 @@ def answer(event, vk):
         waiting_fio.add(user_id)
         send_message(vk, user_id, 'Отправьте новое ФИО (Как в файле)')
         return
-    
+
     # Записываем новое ФИО
     if user_id in waiting_fio:
         # Если есть старое ФИО, удаляем
@@ -166,21 +202,22 @@ def answer(event, vk):
             del user_fio[user_id]
         user_fio[user_id] = text
         waiting_fio.remove(user_id)
+        logger.info('ФИО сохранено (user_id=%s)', user_id)
         send_message(vk, user_id, f'Новое ФИО "{text}" сохранено')
         # Если мы запрашивали ФИО после получения документа
         if user_id in user_data:
             answer(event, vk)
-            return
-        else:
-            return
+        return
 
     # Если пользователь ещё не скидывал файл отгрузок
     if user_id not in user_data:
-        send_message(vk, user_id, 'Сначала отправьте Excel‑файл со списком отгрузок')
+        send_message(vk, user_id,
+                     'Сначала отправьте Excel‑файл со списком отгрузок')
         return
 
     if PVZ_MAPPING is None:
-        print('[!!!] Внимание: Не удалось сформировать список адресов')
+        logger.warning('Не удалось сформировать список адресов (user_id=%s)',
+                       user_id)
         send_message(vk, user_id, 'Не удалось загрузить список адресов ПВЗ, '
                                   'адреса не будут добавлены')
 
@@ -190,22 +227,25 @@ def answer(event, vk):
         filename = user_data[user_id]
         entered_name = user_fio[user_id]
         shipment_df = pd.read_excel(filename)
-        mask = (shipment_df[COURIER_FIO_COLUMN].str.split().str.join(' ').str.lower()
-        == ' '.join(entered_name.split()).lower())
+        mask = (shipment_df[COURIER_FIO_COLUMN]
+                .str.split().str.join(' ').str.lower()
+                == ' '.join(entered_name.split()).lower())
         filtered_df = shipment_df[mask].copy()
         if filtered_df.empty:
-            send_message(vk, user_id, f'В файле не нашлось строчек "{entered_name}"')
+            send_message(vk, user_id,
+                         f'В файле не нашлось строчек "{entered_name}"')
             return
         else:
             if PVZ_MAPPING:
                 if MAIN_PVZ_CODE_COLUMN not in filtered_df.columns:
-                    print('[!!!] Внимание: Не найден столбец '
-                          f'"{MAIN_PVZ_CODE_COLUMN}" с номерами ПВЗ. '
-                          'Возможно, поменялась конфигурация '
-                          'Excel‑файла со списком отгрузок')
-                    send_message(vk, user_id, 'Не могу добавить адреса: Возможно, '
-                                              'поменялась конфигурация Excel‑файла '
-                                              'со списком отгрузок')
+                    logger.warning('Нет столбца "%s" с номерами ПВЗ. '
+                                   'Возможно, поменялась конфигурация '
+                                   'Excel‑файла со списком отгрузок',
+                                   MAIN_PVZ_CODE_COLUMN)
+                    send_message(vk, user_id,
+                                 'Не могу добавить адреса: Возможно, '
+                                 'поменялась конфигурация Excel‑файла '
+                                 'со списком отгрузок')
                     # Тогда продолжаем без адресов
                 # Добавляем адреса
                 else:
@@ -242,34 +282,52 @@ def answer(event, vk):
                             + '\n'.join(lines))
 
             send_message(vk, user_id, message_text)
+            logger.info('Отгрузки отправлены (user_id=%s)', user_id)
 
-    except Exception as e:
-        send_message(vk, user_id, f'Ошибка обработки файла: {e}')
+    except Exception:
+        logger.exception('Ошибка обработки файла (user_id=%s, filename=%s)',
+                         user_id, filename)
+        send_message(vk, user_id, 'Ошибка обработки файла')
     finally:
         # Очистка состояния пользователя
         if user_id in user_data:
             del user_data[user_id]
         # Очистка временных файлов
         if filename and os.path.exists(filename):
-            os.remove(filename)
+            try:
+                os.remove(filename)
+            except OSError:
+                logger.exception('Не удалось удалить файл '
+                                 '(user_id=%s, filename=%s)',
+                                 user_id, filename)
 
 
 def main():
+    global PVZ_MAPPING
+
     load_dotenv()
+    setup_logging()
+    PVZ_MAPPING = load_pvz_mapping()
+
     vk_session = vk_api.VkApi(token=os.getenv('TOKEN'))
     vk = vk_session.get_api()
 
+    logger.info('Бот запущен')
     print('[i] Чтобы остановить бота, нажмите Ctrl+C')
 
     try:
         for event in VkLongPoll(vk_session).listen():
             if event.type == VkEventType.MESSAGE_NEW and event.to_me:
-                if event.attachments:
-                    handle_attachments(event, vk)
-                else:
-                    answer(event, vk)
+                try:
+                    if event.attachments:
+                        handle_attachments(event, vk)
+                    else:
+                        answer(event, vk)
+                except Exception:
+                    logger.exception('Необработанная ошибка при обработке '
+                                     'события (user_id=%s)', event.user_id)
     except KeyboardInterrupt:
-        print('[i] Бот успешно остановлен')
+        logger.info('Бот остановлен')
 
 
 if __name__ == '__main__':

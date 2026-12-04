@@ -22,3 +22,5 @@ Thumbs.db
 *.sublime-workspace
 
 *.xlsx
+
+logs/
